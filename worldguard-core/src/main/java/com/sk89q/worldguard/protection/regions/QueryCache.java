@@ -40,7 +40,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 public class QueryCache {
 
-    private final ConcurrentMap<CacheKey, Map<QueryOption, ApplicableRegionSet>> cache = new ConcurrentHashMap<>(16, 0.75f, 2);
+    private volatile ConcurrentMap<CacheKey, Map<QueryOption, ApplicableRegionSet>> cache = createMap();
+
+    private static ConcurrentMap<CacheKey, Map<QueryOption, ApplicableRegionSet>> createMap() {
+        return new ConcurrentHashMap<>(16, 0.75f, 2);
+    }
 
     /**
      * Get from the cache a {@code ApplicableRegionSet} if an entry exists;
@@ -57,14 +61,24 @@ public class QueryCache {
         checkNotNull(option);
 
         CacheKey key = new CacheKey(location);
+        // Read the field once: the map can be swapped by invalidateAll() at any time
         return cache.compute(key, (k, v) -> option.createCache(manager, location, v)).get(option);
     }
 
     /**
      * Invalidate the cache and clear its contents.
+     *
+     * <p>The map is replaced rather than cleared: {@code clear()} walks every
+     * bucket of the table, and a table that grew during a busy period keeps
+     * its size, so each invalidation (this runs every couple of ticks) cost as
+     * much as the busiest moment ever seen. An empty cache is left alone.
+     * A result computed by a thread that still holds the previous map is
+     * simply dropped with it.</p>
      */
     public void invalidateAll() {
-        cache.clear();
+        if (!cache.isEmpty()) {
+            cache = createMap();
+        }
     }
 
     /**
