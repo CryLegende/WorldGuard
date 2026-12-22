@@ -359,6 +359,13 @@ public class WorldGuardBlockListener extends AbstractListener {
         }
 
         WorldConfiguration wcfg = getWorldConfig(event.getBlock().getWorld());
+
+        // This event fires for every neighbour update; reading the block
+        // (a chunk lookup) is only worth it when one of the rules below is on
+        if (!(wcfg.noPhysicsGravel || wcfg.noPhysicsSand || wcfg.allowPortalAnywhere || wcfg.ropeLadders)) {
+            return;
+        }
+
         final Material id = event.getBlock().getType();
 
         if (id == Material.GRAVEL && wcfg.noPhysicsGravel) {
