@@ -77,7 +77,51 @@ public final class Normal {
      * @return the normalized string
      */
     public static String normalize(String name) {
+        String ascii = normalizeAscii(name);
+        if (ascii != null) {
+            return ascii;
+        }
         return Normalizer.normalize(name.toLowerCase(), Form.NFC);
+    }
+
+    /**
+     * Normalize a string made only of ASCII characters without going through
+     * {@link Normalizer} and the locale-sensitive lowercase conversion.
+     *
+     * <p>ASCII text is always in NFC form, and the lowercase form of ASCII
+     * letters does not depend on the default locale, except for {@code I}
+     * (Turkish, Azeri and Lithuanian), which is why a string holding one is
+     * left to the general path. The result is therefore the same as the one of
+     * the general path.</p>
+     *
+     * @param name a string
+     * @return the normalized string, or {@code null} if the general path is
+     *         required
+     */
+    @Nullable
+    private static String normalizeAscii(String name) {
+        int length = name.length();
+        int firstUpper = -1;
+        for (int i = 0; i < length; i++) {
+            char c = name.charAt(i);
+            if (c >= 0x80 || c == 'I') {
+                return null;
+            }
+            if (c >= 'A' && c <= 'Z' && firstUpper < 0) {
+                firstUpper = i;
+            }
+        }
+        if (firstUpper < 0) {
+            return name;
+        }
+        char[] chars = name.toCharArray();
+        for (int i = firstUpper; i < length; i++) {
+            char c = chars[i];
+            if (c >= 'A' && c <= 'Z') {
+                chars[i] = (char) (c + ('a' - 'A'));
+            }
+        }
+        return new String(chars);
     }
 
     /**
