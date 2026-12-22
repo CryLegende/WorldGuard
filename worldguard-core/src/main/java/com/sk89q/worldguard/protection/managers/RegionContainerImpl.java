@@ -58,7 +58,10 @@ public class RegionContainerImpl {
     private static final int LOAD_ATTEMPT_INTERVAL = 1000 * 30;
     private static final int SAVE_INTERVAL = 1000 * 30;
 
+    private static final int MAX_REMEMBERED_NAMES = 256;
+
     private final ConcurrentMap<Normal, RegionManager> mapping = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Normal> rememberedNames = new ConcurrentHashMap<>();
     private final Object lock = new Object();
     private final RegionDriver driver;
     private final Function<String, ? extends ConcurrentRegionIndex> indexFactory = new ChunkHashTable.Factory(new PriorityRTreeIndex.Factory());
@@ -208,7 +211,25 @@ public class RegionContainerImpl {
     @Nullable
     public RegionManager get(String name) {
         checkNotNull(name);
-        return mapping.get(Normal.normal(name));
+        return mapping.get(rememberedNormal(name));
+    }
+
+    /**
+     * Get the {@link Normal} of a world name, remembering it: every region
+     * query looks its world up by name, and {@link Normal#normal(String)}
+     * normalizes the name and allocates each time. {@code Normal} is immutable,
+     * and only a bounded number of names is kept.
+     */
+    private Normal rememberedNormal(String name) {
+        Normal normal = rememberedNames.get(name);
+        if (normal == null) {
+            normal = Normal.normal(name);
+            if (rememberedNames.size() >= MAX_REMEMBERED_NAMES) {
+                rememberedNames.clear();
+            }
+            rememberedNames.put(name, normal);
+        }
+        return normal;
     }
 
     /**
