@@ -31,7 +31,6 @@ import com.sk89q.worldguard.protection.managers.RemovalStrategy;
 import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.util.RegionCollectionConsumer;
-import com.sk89q.worldguard.util.collect.LongHashTable;
 import com.sk89q.worldguard.util.concurrent.EvenMoreExecutors;
 
 import java.util.ArrayList;
@@ -40,6 +39,8 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -54,7 +55,15 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
 
     private final String name;
     private ListeningExecutorService executor = createExecutor();
-    private LongHashTable<ChunkState> states = new LongHashTable<>();
+    /**
+     * The chunk states, by packed chunk position. Reads do not take
+     * {@link #lock}: every region query on every thread goes through here.
+     * The map is only replaced (never emptied in place) by {@link #rebuild()}
+     * and {@link #forgetAll()}, both under the lock, and a reader that still
+     * holds the previous map at that moment answers with the states it had,
+     * exactly as a query that ran just before the change would have.
+     */
+    private volatile ConcurrentMap<Long, ChunkState> states = new ConcurrentHashMap<>();
     private final RegionIndex index;
     private final Object lock = new Object();
     @Nullable
@@ -91,16 +100,28 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
      */
     @Nullable
     private ChunkState get(BlockVector2 position, boolean create) {
-        ChunkState state;
+        ChunkState state = states.get(key(position.x(), position.z()));
+        if (state != null || !create) {
+            return state;
+        }
         synchronized (lock) {
-            state = states.get(position.x(), position.z());
-            if (state == null && create) {
+            // Check again: another thread may have created it while we waited
+            long key = key(position.x(), position.z());
+            state = states.get(key);
+            if (state == null) {
                 state = new ChunkState(position);
-                states.put(position.x(), position.z(), state);
+                states.put(key, state);
                 executor.submit(new EnumerateRegions(position));
             }
         }
         return state;
+    }
+
+    /**
+     * Pack a chunk position into the key of {@link #states}.
+     */
+    private static long key(int x, int z) {
+        return ((long) x << 32) | (z & 0xFFFFFFFFL);
     }
 
     /**
@@ -120,18 +141,21 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
     private void rebuild() {
         synchronized (lock) {
             ListeningExecutorService previousExecutor = executor;
-            LongHashTable<ChunkState> previousStates = states;
+            ConcurrentMap<Long, ChunkState> previousStates = states;
 
             previousExecutor.shutdownNow();
-            states = new LongHashTable<>();
             executor = createExecutor();
 
+            // Fill the new map before publishing it, so a query running on
+            // another thread never sees a half-filled table
+            ConcurrentMap<Long, ChunkState> newStates = new ConcurrentHashMap<>();
             List<BlockVector2> positions = new ArrayList<>();
             for (ChunkState state : previousStates.values()) {
                 BlockVector2 position = state.getPosition();
                 positions.add(position);
-                states.put(position.x(), position.z(), new ChunkState(position));
+                newStates.put(key(position.x(), position.z()), new ChunkState(position));
             }
+            states = newStates;
 
             if (!positions.isEmpty()) {
                 executor.submit(new EnumerateRegions(positions));
@@ -179,7 +203,7 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
     public void forget(BlockVector2 chunkPosition) {
         checkNotNull(chunkPosition);
         synchronized (lock) {
-            states.remove(chunkPosition.x(), chunkPosition.z());
+            states.remove(key(chunkPosition.x(), chunkPosition.z()));
             ChunkState state = lastState;
             if (state != null && state.getPosition().x() == chunkPosition.x() && state.getPosition().z() == chunkPosition.z()) {
                 lastState = null;
@@ -191,7 +215,7 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
     public void forgetAll() {
         synchronized (lock) {
             executor.shutdownNow();
-            states = new LongHashTable<>();
+            states = new ConcurrentHashMap<>();
             executor = createExecutor();
             lastState = null;
         }
@@ -242,7 +266,7 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
         int chunkZ = position.z() >> 4;
 
         if (state == null || state.getPosition().x() != chunkX || state.getPosition().z() != chunkZ) {
-            state = get(BlockVector2.at(chunkX, chunkZ), false);
+            state = states.get(key(chunkX, chunkZ));
         }
 
         if (state != null && state.isLoaded()) {
@@ -336,8 +360,9 @@ public class ChunkHashTable implements ConcurrentRegionIndex {
      */
     private class ChunkState {
         private final BlockVector2 position;
-        private boolean loaded = false;
-        private List<ProtectedRegion> regions = Collections.emptyList();
+        // Written by the enumeration thread, read by the query threads
+        private volatile boolean loaded = false;
+        private volatile List<ProtectedRegion> regions = Collections.emptyList();
 
         private ChunkState(BlockVector2 position) {
             this.position = position;

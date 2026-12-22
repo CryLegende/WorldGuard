@@ -32,6 +32,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -221,5 +223,51 @@ public class ChunkHashTableTest {
                 assertMatchesContains(table, regions, x, z);
             }
         }
+    }
+
+    @Test
+    public void testQueriesStayCorrectWhileTheTableIsRebuilt() throws Exception {
+        // Queries on several threads while another thread keeps changing the
+        // regions (each change rebuilds the table): a query may be answered
+        // from the chunk cache or from the backing index, never wrongly.
+        ProtectedRegion base = rectangle("base", 0, 0, 200, 200);
+        ChunkHashTable table = new ChunkHashTable(new PriorityRTreeIndex(), "test-concurrent");
+        table.add(base);
+
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<String> problem = new AtomicReference<>();
+        List<Thread> readers = new ArrayList<>();
+        for (int t = 0; t < 4; t++) {
+            Thread reader = new Thread(() -> {
+                int i = 0;
+                while (!stop.get() && problem.get() == null) {
+                    int x = (i * 13) % 300;
+                    int z = (i * 29) % 300;
+                    i++;
+                    Set<String> ids = applicable(table, x, QUERY_Y, z);
+                    boolean inBase = x <= 200 && z <= 200;
+                    if (inBase != ids.contains("base")) {
+                        problem.compareAndSet(null, "base at (" + x + ", " + z + "): " + ids);
+                    }
+                }
+            });
+            reader.start();
+            readers.add(reader);
+        }
+
+        long end = System.currentTimeMillis() + 1500;
+        int n = 0;
+        while (System.currentTimeMillis() < end) {
+            table.add(rectangle("extra" + (n % 5), 50, 50, 100, 100));
+            table.remove("extra" + (n % 5), com.sk89q.worldguard.protection.managers.RemovalStrategy.UNSET_PARENT_IN_CHILDREN);
+            n++;
+        }
+        stop.set(true);
+        for (Thread reader : readers) {
+            reader.join(10000);
+        }
+        assertEquals(null, problem.get());
+        assertTrue(table.awaitCompletion(30, TimeUnit.SECONDS));
+        assertEquals(Set.of("base"), applicable(table, 10, QUERY_Y, 10));
     }
 }
