@@ -30,6 +30,7 @@ import com.sk89q.worldguard.config.WorldConfiguration;
 import com.sk89q.worldguard.session.MoveType;
 import com.sk89q.worldguard.util.Locations;
 import org.bukkit.World;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Vehicle;
 import org.bukkit.event.EventHandler;
@@ -48,8 +49,11 @@ public class WorldGuardVehicleListener extends AbstractListener {
     @EventHandler
     public void onVehicleMove(VehicleMoveEvent event) {
         Vehicle vehicle = event.getVehicle();
-        if (vehicle.getPassengers().isEmpty()) return;
-        List<Player> playerPassengers = vehicle.getPassengers().stream()
+        // getPassengers() builds a new list on each call and this event fires
+        // for every move of every vehicle, most of which carry no player
+        List<Entity> passengers = vehicle.getPassengers();
+        if (passengers.isEmpty()) return;
+        List<Player> playerPassengers = passengers.stream()
                 .filter(ent -> ent instanceof Player).map(ent -> (Player) ent).collect(Collectors.toList());
         if (playerPassengers.isEmpty()) {
             return;
